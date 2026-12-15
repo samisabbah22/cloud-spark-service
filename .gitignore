@@ -1,3 +1,21 @@
 .venv/
 __pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# keys and passwords
 .env
+*.pem
+credentials*
+.streamlit/secrets.toml
+
+# spark stuff
+spark-warehouse/
+metastore_db/
+derby.log
+
+dist/
+*.zip
+output/
+.vscode/
+.idea/
