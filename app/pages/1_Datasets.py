@@ -1,6 +1,6 @@
 import streamlit as st
 
-import aws_backend
+import backend
 from helpers import check_login
 
 check_login()
@@ -10,7 +10,7 @@ uploaded = st.file_uploader("Upload a file", type=["csv", "json", "parquet"])
 # streamlit runs the page again after every click so we upload the same file only one time
 if uploaded is not None and st.session_state.get("last_upload") != uploaded.file_id:
     try:
-        key = aws_backend.upload_file(uploaded.name, uploaded.getvalue())
+        key = backend.upload_file(uploaded.name, uploaded.getvalue())
         st.session_state["last_upload"] = uploaded.file_id
         st.session_state["dataset"] = key
         st.success("Uploaded to " + key)
@@ -18,7 +18,7 @@ if uploaded is not None and st.session_state.get("last_upload") != uploaded.file
         st.error(f"Upload failed: {e}")
 
 try:
-    files = aws_backend.list_files() + aws_backend.list_prepared()
+    files = backend.list_files() + backend.list_prepared()
 except Exception as e:
     st.error(f"Could not load the files: {e}")
     st.stop()

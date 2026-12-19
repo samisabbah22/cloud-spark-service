@@ -1,6 +1,6 @@
 import streamlit as st
 
-import aws_backend
+import backend
 import config
 from helpers import check_login, get_dataset
 
@@ -9,7 +9,7 @@ st.header("Analytics")
 dataset = get_dataset()
 
 try:
-    columns = aws_backend.get_columns(dataset)
+    columns = backend.get_columns(dataset)
 except Exception:
     columns = []
 
@@ -53,9 +53,9 @@ elif task == "aggregation":
     params["--value_col"] = pick_column("Value column")
 
 if st.button("Run"):
-    run_id = aws_backend.make_run_id(task, executors)
+    run_id = backend.make_run_id(task, executors)
     try:
-        aws_backend.start_job(run_id, dataset, task, executors, params)
+        backend.start_job(run_id, dataset, task, executors, params)
         st.success("Job started: " + run_id)
     except Exception as e:
         st.error(f"Could not start the job: {e}")
