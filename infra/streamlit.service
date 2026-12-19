@@ -1,0 +1,18 @@
+# copy to /etc/systemd/system/streamlit.service on the server
+# the password goes in /etc/cloud-spark-service.env like this: CSS_APP_PASSWORD=...
+
+[Unit]
+Description=Cloud Spark Service streamlit app
+After=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/cloud-spark-service
+Environment=CSS_MODE=aws
+EnvironmentFile=-/etc/cloud-spark-service.env
+ExecStart=/home/ubuntu/cloud-spark-service/.venv/bin/streamlit run app/Home.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
