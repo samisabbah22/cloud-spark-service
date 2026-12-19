@@ -1,5 +1,9 @@
 import os
 
+# "local" runs the spark jobs on this pc with pyspark (no AWS needed)
+# "aws" runs them on Glue and keeps the files in S3 and the jobs in DynamoDB
+MODE = os.environ.get("CSS_MODE", "local").lower()
+
 REGION = "eu-north-1"
 BUCKET = os.environ.get("CSS_BUCKET", "cloud-spark-iugaza-2026")
 TABLE_NAME = "cloud-spark-jobs"

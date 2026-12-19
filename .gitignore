@@ -19,3 +19,6 @@ dist/
 output/
 .vscode/
 .idea/
+
+# local run mode (run_local.py and the app with CSS_MODE=local)
+local_data/
