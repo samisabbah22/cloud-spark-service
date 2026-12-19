@@ -212,6 +212,10 @@ def read_json(key):
     return json.loads(obj["Body"].read())
 
 
+def read_bytes(key):
+    return s3.get_object(Bucket=config.BUCKET, Key=key)["Body"].read()
+
+
 def download_link(key):
     return s3.generate_presigned_url(
         "get_object", Params={"Bucket": config.BUCKET, "Key": key}, ExpiresIn=900
