@@ -1,8 +1,6 @@
 import json
 import os
 
-import boto3
-
 NUMBER_TYPES = ["int", "bigint", "smallint", "tinyint", "double", "float", "decimal"]
 
 
@@ -57,10 +55,26 @@ def load_data(spark, path):
 def save_json(output_path, filename, data):
     text = json.dumps(data, indent=2, default=str)
     if output_path.startswith("s3://"):
+        import boto3  # only needed on glue, databricks does not have it
         bucket, _, prefix = output_path[5:].partition("/")
         key = prefix.rstrip("/") + "/" + filename if prefix.strip("/") else filename
         boto3.client("s3").put_object(Bucket=bucket, Key=key, Body=text.encode("utf-8"))
     else:
+        # local folder, or /Volumes/... on databricks (volumes work like normal folders there)
         os.makedirs(output_path, exist_ok=True)
         with open(os.path.join(output_path, filename), "w") as f:
             f.write(text)
+
+
+def cache_if_possible(df):
+    # databricks serverless does not allow df.cache(), the job still works without it (only slower)
+    try:
+        return df.cache()
+    except Exception:
+        return df
+
+
+def partition_count(df):
+    # df.rdd does not exist on databricks serverless (spark connect), this works everywhere
+    from pyspark.sql import functions as F
+    return df.select(F.spark_partition_id().alias("p")).distinct().count()

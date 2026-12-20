@@ -2,7 +2,7 @@ import time
 
 from pyspark.sql import functions as F
 
-from spark_jobs.utils import numeric_columns, save_json, to_list
+from spark_jobs.utils import numeric_columns, partition_count, save_json, to_list
 
 
 def run_profile(df, output_path, args):
@@ -39,7 +39,7 @@ def run_profile(df, output_path, args):
         "task": "profile",
         "rows": total,
         "columns": len(df.columns),
-        "partitions": df.rdd.getNumPartitions(),
+        "partitions": partition_count(df),
         "columns_info": columns,
         "numeric_stats": stats,
         "seconds": round(time.time() - start, 3),
