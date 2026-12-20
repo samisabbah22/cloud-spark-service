@@ -137,6 +137,7 @@ def main():
             SparkSession.builder.appName("job-" + run_id)
             .master(f"local[{executors}]")
             .config("spark.sql.shuffle.partitions", str(max(executors * 2, 2)))
+            .config("spark.driver.memory", os.environ.get("CSS_SPARK_MEMORY", "1g"))
             .config("spark.ui.showConsoleProgress", "false")
             .getOrCreate()
         )
