@@ -1,11 +1,23 @@
 import os
 
-# "local" runs the spark jobs on this pc with pyspark (no AWS needed)
+
+def setting(name, default=""):
+    # environment variable first, then .streamlit/secrets.toml (Streamlit Community Cloud)
+    if os.environ.get(name):
+        return os.environ[name]
+    try:
+        import streamlit as st
+        return str(st.secrets.get(name, default))
+    except Exception:
+        return default
+
+# "local" runs the spark jobs on this pc with pyspark (no cloud needed)
 # "aws" runs them on Glue and keeps the files in S3 and the jobs in DynamoDB
-MODE = os.environ.get("CSS_MODE", "local").lower()
+# "databricks" runs them on Databricks serverless and keeps the files and the jobs in a Unity Catalog volume
+MODE = setting("CSS_MODE", "local").lower()
 
 REGION = "eu-north-1"
-BUCKET = os.environ.get("CSS_BUCKET", "cloud-spark-iugaza-2026")
+BUCKET = setting("CSS_BUCKET", "cloud-spark-iugaza-2026")
 TABLE_NAME = "cloud-spark-jobs"
 GLUE_JOB = "cloud-spark-analytics"
 WORKER_TYPE = "G.1X"
@@ -15,8 +27,20 @@ OUTPUT_FOLDER = "outputs/"
 
 # حدود عشان ما تطلع الفاتورة عالية
 MAX_UPLOAD_MB = 200
-MAX_RUNNING_JOBS = 2
+MAX_RUNNING_JOBS = int(setting("CSS_MAX_RUNNING_JOBS", "2"))
 EXECUTORS = [1, 2, 4, 8]
 
 # password for the app (set it on the server)
-APP_PASSWORD = os.environ.get("CSS_APP_PASSWORD", "")
+APP_PASSWORD = setting("CSS_APP_PASSWORD", "")
+
+# memory for spark in local mode (Streamlit Community Cloud has about 2.7 GB for everything)
+SPARK_MEMORY = setting("CSS_SPARK_MEMORY", "1g")
+
+# Databricks (CSS_MODE=databricks): set in the Streamlit secrets or by $HOME\cloud-spark-dbx-env.ps1 (see docs/DATABRICKS_RUN.md)
+DBX_HOST = setting("CSS_DBX_HOST", "")          # https://dbc-xxxx.cloud.databricks.com
+DBX_TOKEN = setting("CSS_DBX_TOKEN", "")        # personal access token (a password, never in git)
+DBX_CATALOG = setting("CSS_DBX_CATALOG", "workspace")
+DBX_SCHEMA = setting("CSS_DBX_SCHEMA", "default")
+DBX_VOLUME = setting("CSS_DBX_VOLUME", "cloud_spark")
+DBX_CODE_DIR = setting("CSS_DBX_CODE_DIR", "/Workspace/Shared/cloud-spark")
+DBX_ENV_VERSION = setting("CSS_DBX_ENV_VERSION", "4")  # serverless environment 4 has Spark ML

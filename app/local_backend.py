@@ -118,7 +118,8 @@ def start_job(run_id, dataset, task, executors, params=None):
         cmd += [k, v]
 
     log = open(output_folder / "log.txt", "w")
-    proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+    env = dict(os.environ, CSS_SPARK_MEMORY=config.SPARK_MEMORY)
+    proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=env)
     log.close()
 
     save_job({
