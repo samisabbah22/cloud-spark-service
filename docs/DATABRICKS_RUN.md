@@ -7,11 +7,27 @@ runs there; the Glue and local paths still work (`CSS_MODE` = `aws`, `databricks
 |---|---|---|---|
 | Spark runs on | Glue workers (G.1X) | Databricks serverless compute (Spark Connect) | your PC |
 | "Executors" 1/2/4/8 | Glue workers + 1 driver | `--parallelism N`: the data is split into N parts and `spark.sql.shuffle.partitions = N` | CPU threads |
-| Files | S3 `raw/`, `outputs/` | volume `/Volumes/workspace/default/cloud_spark/`: `raw/`, `outputs/` | `local_data/` |
-| Job list | DynamoDB | `/Volumes/.../cloud_spark/jobs/<run_id>.json` | `local_data/jobs/` |
+| Files | S3 `raw/`, `outputs/` | S3 bucket `raw/`, `outputs/` (`CSS_STORAGE=s3`), copied to the volume `/Volumes/workspace/default/cloud_spark/` for Spark | `local_data/` |
+| Job list | DynamoDB | S3 `jobs/<run_id>.json` (or the volume with `CSS_STORAGE=volume`) | `local_data/jobs/` |
 | Job submit | Glue `start_job_run` | Jobs API one-time run (`runs/submit`), python script task, serverless environment 4 | `run_local.py` |
 | Code | `spark_jobs.zip` in S3 | `/Workspace/Shared/cloud-spark/` (`databricks_entry.py` + `spark_jobs/`) | the repo |
 | Cost | per DPU-hour | free (daily fair-use limit) | free |
+
+## Files in our S3 bucket (`CSS_STORAGE=s3`)
+
+Free Edition can't read S3 by itself (no external locations, and serverless blocks outside storage),
+so the app keeps everything in the S3 bucket `cloud-spark-iugaza-2026` (`raw/`, `outputs/<run_id>/`,
+`jobs/<run_id>.json`) and uses the volume only as a copy for Spark:
+
+1. upload: the app writes the file to `s3://<bucket>/raw/`
+2. before a job: the app copies the input from S3 to the volume (skipped if the same file is already there)
+3. Spark on Databricks reads the volume copy and writes `outputs/<run_id>/` in the volume
+4. when the job is completed: the app copies the whole output folder back to `s3://<bucket>/outputs/<run_id>/`
+5. results, downloads (15-minute S3 links) and the job list are read from S3
+
+The app uses the IAM user `cloud-spark-app`, which can only read and write this bucket
+(`infra/aws_s3_app_user.ps1` makes it and adds its key to the settings files).
+With `CSS_STORAGE=volume` (the default) everything stays in the volume like before.
 
 ## The speedup test on serverless
 

@@ -41,3 +41,11 @@ DBX_SCHEMA = setting("CSS_DBX_SCHEMA", "default")
 DBX_VOLUME = setting("CSS_DBX_VOLUME", "cloud_spark")
 DBX_CODE_DIR = setting("CSS_DBX_CODE_DIR", "/Workspace/Shared/cloud-spark")
 DBX_ENV_VERSION = setting("CSS_DBX_ENV_VERSION", "4")  # serverless environment 4 has Spark ML
+# where the files and the job list are kept in databricks mode:
+#   "s3"     = our S3 bucket (BUCKET above); databricks free edition can't read S3 itself, so the app copies
+#              each input into the volume before the job and copies the results back to S3 after it
+#   "volume" = only the databricks volume
+STORAGE = setting("CSS_STORAGE", "volume").lower()
+# keys of the IAM user cloud-spark-app (only S3 access to our bucket); empty = the normal aws login on this pc
+AWS_ACCESS_KEY_ID = setting("CSS_AWS_ACCESS_KEY_ID", "")
+AWS_SECRET_ACCESS_KEY = setting("CSS_AWS_SECRET_ACCESS_KEY", "")

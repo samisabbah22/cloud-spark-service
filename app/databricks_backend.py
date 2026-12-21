@@ -1,7 +1,9 @@
-# same functions as aws_backend, but on Databricks Free Edition:
-#   S3 bucket      -> Unity Catalog volume /Volumes/<catalog>/<schema>/<volume>: raw/, outputs/<run_id>/
+# same functions as aws_backend, but the spark jobs run on Databricks Free Edition:
 #   Glue job run   -> one-time job run (python script task) on serverless compute
-#   DynamoDB table -> one small json per job in the volume: jobs/<run_id>.json
+#   files and jobs -> CSS_STORAGE=s3: our S3 bucket (raw/, outputs/<run_id>/, jobs/<run_id>.json)
+#                     CSS_STORAGE=volume: the Unity Catalog volume /Volumes/<catalog>/<schema>/<volume>
+# free edition can't read S3 by itself, so in s3 mode the volume is only a copy for spark:
+#   before a job the input is copied S3 -> volume, after it the results are copied volume -> S3
 import io
 import json
 import os
@@ -21,10 +23,122 @@ w = WorkspaceClient(host=config.DBX_HOST, token=config.DBX_TOKEN)
 
 VOLUME = f"/Volumes/{config.DBX_CATALOG}/{config.DBX_SCHEMA}/{config.DBX_VOLUME}"
 JOBS_FOLDER = "jobs/"
+USE_S3 = config.STORAGE == "s3"
+
+if USE_S3:
+    import boto3
+    from botocore.config import Config
+
+    s3 = boto3.client(
+        "s3",
+        region_name=config.REGION,
+        endpoint_url=f"https://s3.{config.REGION}.amazonaws.com",  # links must use the bucket's region
+        aws_access_key_id=config.AWS_ACCESS_KEY_ID or None,
+        aws_secret_access_key=config.AWS_SECRET_ACCESS_KEY or None,
+        config=Config(signature_version="s3v4"),
+    )
 
 
 def path_of(key):
     return f"{VOLUME}/{key}"
+
+
+class Entry:
+    def __init__(self, name, is_directory, size=0):
+        self.name = name
+        self.is_directory = is_directory
+        self.file_size = size
+
+
+# ---------------- storage: the same small functions for S3 and for the volume ----------------
+
+def store_list(folder):
+    # files and folders directly inside one folder ([] if the folder is not there yet)
+    folder = folder.rstrip("/") + "/"
+    if not USE_S3:
+        try:
+            return list(w.files.list_directory_contents(path_of(folder).rstrip("/")))
+        except NotFound:
+            return []
+    result = []
+    paginator = s3.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=config.BUCKET, Prefix=folder, Delimiter="/"):
+        for p in page.get("CommonPrefixes", []):
+            result.append(Entry(p["Prefix"][len(folder):].rstrip("/"), True))
+        for obj in page.get("Contents", []):
+            name = obj["Key"][len(folder):]
+            if name:
+                result.append(Entry(name, False, obj["Size"]))
+    return result
+
+
+def store_exists(key):
+    if not USE_S3:
+        try:
+            w.files.get_metadata(path_of(key))
+            return True
+        except NotFound:
+            return False
+    try:
+        s3.head_object(Bucket=config.BUCKET, Key=key)
+        return True
+    except Exception:
+        return False
+
+
+def store_put(key, data, overwrite=True):
+    if USE_S3:
+        s3.put_object(Bucket=config.BUCKET, Key=key, Body=data)
+    else:
+        w.files.upload(path_of(key), io.BytesIO(data), overwrite=overwrite)
+
+
+def store_get(key, first_bytes=None):
+    if USE_S3:
+        extra = {"Range": f"bytes=0-{first_bytes - 1}"} if first_bytes else {}
+        return s3.get_object(Bucket=config.BUCKET, Key=key, **extra)["Body"].read()
+    stream = w.files.download(path_of(key)).contents
+    data = stream.read(first_bytes) if first_bytes else stream.read()
+    stream.close()
+    return data
+
+
+def volume_size(key):
+    try:
+        return int(w.files.get_metadata(path_of(key)).content_length or -1)
+    except NotFound:
+        return -1
+
+
+def copy_to_volume(key):
+    # S3 -> volume, a file or a folder (prepared/ parquet). skipped if the same file is already there
+    if key.endswith("/"):
+        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=config.BUCKET, Prefix=key):
+            for obj in page.get("Contents", []):
+                if not obj["Key"].endswith("/"):
+                    copy_to_volume(obj["Key"])
+        return
+    size = s3.head_object(Bucket=config.BUCKET, Key=key)["ContentLength"]
+    if volume_size(key) == size:
+        return
+    body = s3.get_object(Bucket=config.BUCKET, Key=key)["Body"]
+    w.files.upload(path_of(key), body, overwrite=True)
+
+
+def copy_to_s3(folder):
+    # volume -> S3, the whole output folder of a job (json results and the prepared parquet)
+    try:
+        entries = list(w.files.list_directory_contents(path_of(folder).rstrip("/")))
+    except NotFound:
+        return
+    for entry in entries:
+        key = folder.rstrip("/") + "/" + entry.name
+        if entry.is_directory:
+            copy_to_s3(key + "/")
+        else:
+            body = w.files.download(path_of(key)).contents
+            s3.upload_fileobj(body, config.BUCKET, key)
+            body.close()
 
 
 def make_run_id(task, executors):
@@ -33,19 +147,11 @@ def make_run_id(task, executors):
 
 
 def file_exists(key):
-    try:
-        w.files.get_metadata(path_of(key))
-        return True
-    except NotFound:
-        return False
+    return store_exists(key)
 
 
 def list_folder(key):
-    # files and folders directly inside one folder of the volume ([] if the folder is not there yet)
-    try:
-        return list(w.files.list_directory_contents(path_of(key).rstrip("/")))
-    except NotFound:
-        return []
+    return store_list(key)
 
 
 def upload_file(filename, data):
@@ -64,7 +170,7 @@ def upload_file(filename, data):
         key = f"{config.RAW_FOLDER}{name}-{i}{ext}"
         i += 1
 
-    w.files.upload(path_of(key), io.BytesIO(data), overwrite=False)
+    store_put(key, data, overwrite=False)
     return key
 
 
@@ -92,9 +198,7 @@ def get_columns(key):
     # read the first 64 KB only to get the column names (parquet -> empty list)
     if not key.lower().endswith((".csv", ".json")):
         return []
-    stream = w.files.download(path_of(key)).contents
-    head = stream.read(65536)
-    stream.close()
+    head = store_get(key, first_bytes=65536)
     lines = head.decode("utf-8", errors="ignore").splitlines()
     if not lines:
         return []
@@ -109,7 +213,7 @@ def get_columns(key):
 
 def save_job(job):
     data = json.dumps(job, indent=2).encode("utf-8")
-    w.files.upload(path_of(f"{JOBS_FOLDER}{job['run_id']}.json"), io.BytesIO(data), overwrite=True)
+    store_put(f"{JOBS_FOLDER}{job['run_id']}.json", data)
 
 
 def to_status(state):
@@ -167,6 +271,8 @@ def start_job(run_id, dataset, task, executors, params=None, attempt=""):
     save_job(job)
 
     try:
+        if USE_S3:
+            copy_to_volume(dataset)  # spark on databricks can only read the volume
         waiter = w.jobs.submit(
             run_name="job-" + run_id,
             tasks=[jobs.SubmitTask(
@@ -223,6 +329,10 @@ def update_job(job):
         except Exception:
             pass
         job["error_message"] = message
+    if status == "completed" and USE_S3 and not job.get("copied_to_s3"):
+        copy_to_s3(f"{config.OUTPUT_FOLDER}{job['run_id']}/")
+        job["copied_to_s3"] = True
+        job["output_path"] = f"s3://{config.BUCKET}/{config.OUTPUT_FOLDER}{job['run_id']}/"
     save_job(job)
     return status
 
@@ -240,7 +350,7 @@ def get_jobs():
     result = []
     for entry in list_folder(JOBS_FOLDER):
         if entry.name.endswith(".json"):
-            result.append(json.loads(w.files.download(entry.path).contents.read()))
+            result.append(json.loads(store_get(JOBS_FOLDER + entry.name)))
     result.sort(key=lambda j: j["submitted_at"], reverse=True)
     return result
 
@@ -260,9 +370,11 @@ def read_json(key):
 
 
 def read_bytes(key):
-    return w.files.download(path_of(key)).contents.read()
+    return store_get(key)
 
 
 def download_link(key):
-    # volumes have no public links, the Results page streams the file instead
+    # S3: a link that works for 15 minutes. volumes have no public links, the page streams the file instead
+    if USE_S3:
+        return s3.generate_presigned_url("get_object", Params={"Bucket": config.BUCKET, "Key": key}, ExpiresIn=900)
     return None

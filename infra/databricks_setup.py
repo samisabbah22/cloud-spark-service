@@ -4,6 +4,8 @@
                                                      upload the code, write the two settings files
   uv run python infra/databricks_setup.py --code    only upload the code again (after a change in spark_jobs/)
   uv run python infra/databricks_setup.py --test    upload the sample file and run one Profile job
+  uv run python infra/databricks_setup.py --settings only write the two settings files again
+                                                     (infra/aws_s3_app_user.ps1 runs it to add the S3 keys)
 
 It needs CSS_DBX_HOST and CSS_DBX_TOKEN (it asks for them if they are not set).
 """
@@ -77,6 +79,11 @@ def write_settings():
         "CSS_DBX_HOST": config.DBX_HOST,
         "CSS_DBX_TOKEN": config.DBX_TOKEN,
     }
+    # files in the S3 bucket (see infra/aws_s3_app_user.ps1, it adds the keys to both files)
+    if config.STORAGE == "s3":
+        values.update({"CSS_STORAGE": "s3", "CSS_BUCKET": config.BUCKET,
+                       "CSS_AWS_ACCESS_KEY_ID": config.AWS_ACCESS_KEY_ID,
+                       "CSS_AWS_SECRET_ACCESS_KEY": config.AWS_SECRET_ACCESS_KEY})
     toml = [f'{k} = "{v}"' for k, v in values.items()]
     SECRETS_FILE.write_text("\n".join(toml) + "\n", encoding="utf-8")
 
@@ -88,9 +95,9 @@ def write_settings():
 
 def test_run():
     import subprocess
-    with open(ROOT / "data" / "samples" / "sales.csv", "rb") as f:
-        w.files.upload(f"{dbx.VOLUME}/raw/sales.csv", f, overwrite=True)
-    ok("uploaded raw/sales.csv")
+    dbx.store_put("raw/sales.csv", (ROOT / "data" / "samples" / "sales.csv").read_bytes())
+    where = f"s3://{config.BUCKET}/" if dbx.USE_S3 else dbx.VOLUME + "/"
+    ok(f"uploaded {where}raw/sales.csv")
     print("running a Profile job on Databricks (the first one can take 1-3 minutes to start)...")
     result = subprocess.run([sys.executable, str(ROOT / "experiments" / "run_speedup.py"),
                              "--dataset", "raw/sales.csv", "--task", "profile",
@@ -106,6 +113,8 @@ if __name__ == "__main__":
         upload_code()
     elif "--test" in sys.argv:
         test_run()
+    elif "--settings" in sys.argv:
+        write_settings()
     else:
         make_volume()
         upload_code()

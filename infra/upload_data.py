@@ -22,7 +22,10 @@ print(f"uploading {path} ({size} MB) to {key} ({config.MODE} mode)...")
 if config.MODE == "databricks":
     import databricks_backend
     with open(path, "rb") as f:
-        databricks_backend.w.files.upload(databricks_backend.path_of(key), f, overwrite=True)
+        if databricks_backend.USE_S3:
+            databricks_backend.s3.upload_fileobj(f, config.BUCKET, key)  # the job copies it to the volume
+        else:
+            databricks_backend.w.files.upload(databricks_backend.path_of(key), f, overwrite=True)
 elif config.MODE == "aws":
     import aws_backend
     aws_backend.s3.upload_file(path, config.BUCKET, key)
