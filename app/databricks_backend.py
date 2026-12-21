@@ -136,9 +136,11 @@ def copy_to_s3(folder):
         if entry.is_directory:
             copy_to_s3(key + "/")
         else:
-            body = w.files.download(path_of(key)).contents
-            s3.upload_fileobj(body, config.BUCKET, key)
-            body.close()
+            # the Databricks download is a stream boto3 can't take, so read it into bytes first
+            stream = w.files.download(path_of(key)).contents
+            data = stream.read()
+            stream.close()
+            s3.put_object(Bucket=config.BUCKET, Key=key, Body=data)
 
 
 def make_run_id(task, executors):
