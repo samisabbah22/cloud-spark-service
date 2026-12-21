@@ -78,7 +78,6 @@ def write_settings():
         "CSS_DBX_TOKEN": config.DBX_TOKEN,
     }
     toml = [f'{k} = "{v}"' for k, v in values.items()]
-    toml.append('CSS_APP_PASSWORD = "put-the-app-password-here"')
     SECRETS_FILE.write_text("\n".join(toml) + "\n", encoding="utf-8")
 
     ps = ["# run this before the app or the scripts:  . $HOME\\cloud-spark-dbx-env.ps1"]

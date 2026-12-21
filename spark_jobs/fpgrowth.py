@@ -58,7 +58,7 @@ def run_fpgrowth(df, output_path, args):
     invoice_col = args.get("invoice_col") or find_column(df, ["invoiceno", "invoice", "order_id", "transaction_id"])
     item_col = args.get("item_col") or find_column(df, ["stockcode", "item", "product", "description"])
     if not invoice_col or not item_col:
-        raise ValueError("choose the invoice column and the item column in the Analytics page")
+        raise ValueError("choose the invoice column and the item column in the Home page")
     check_columns(df, [invoice_col, item_col])
 
     min_support = float(args.get("min_support") or 0.02)

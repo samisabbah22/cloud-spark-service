@@ -5,7 +5,7 @@
 #   . $HOME\cloud-spark-dbx-env.ps1
 #   uv run python experiments/run_speedup.py --dataset raw/big.csv --task kmeans --repeats 3
 #   uv run python experiments/run_speedup.py --dataset raw/big.csv --task aggregation --repeats 3 --time_col InvoiceDate --value_col Quantity
-# any other --name value is passed to the spark task, like in the Analytics page
+# any other --name value is passed to the spark task, like in the Home page
 # then: uv run python experiments/analysis.py
 import csv
 import os

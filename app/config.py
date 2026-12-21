@@ -30,9 +30,6 @@ MAX_UPLOAD_MB = 200
 MAX_RUNNING_JOBS = int(setting("CSS_MAX_RUNNING_JOBS", "2"))
 EXECUTORS = [1, 2, 4, 8]
 
-# password for the app (set it on the server)
-APP_PASSWORD = setting("CSS_APP_PASSWORD", "")
-
 # memory for spark in local mode (Streamlit Community Cloud has about 2.7 GB for everything)
 SPARK_MEMORY = setting("CSS_SPARK_MEMORY", "1g")
 
