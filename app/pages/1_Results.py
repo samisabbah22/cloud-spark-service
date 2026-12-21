@@ -8,17 +8,33 @@ st.set_page_config(page_title="Results - Cloud Spark Service", layout="wide")
 st.title("Results")
 DAYS = {1: "Sun", 2: "Mon", 3: "Tue", 4: "Wed", 5: "Thu", 6: "Fri", 7: "Sat"}
 
-if st.button("Refresh status"):
-    try:
-        backend.refresh_jobs()
-    except Exception as e:
-        st.error(f"Refresh failed: {e}")
+ACTIVE = ["queued", "running"]
+REFRESH_SECONDS = 10
 
 try:
     jobs = backend.get_jobs()
 except Exception as e:
     st.error(f"Could not load the jobs: {e}")
     st.stop()
+
+
+# while a job is queued or running, check its status every 10 seconds by itself and reload the page
+# when it finishes, so the results show up without clicking anything
+@st.fragment(run_every=REFRESH_SECONDS)
+def watch_jobs():
+    try:
+        backend.refresh_jobs()
+        still_running = [j for j in backend.get_jobs() if j["status"] in ACTIVE]
+    except Exception as e:
+        st.error(f"Could not update the status: {e}")
+        return
+    if len(still_running) == 0:
+        st.rerun()
+    st.caption(f"{len(still_running)} job(s) still running, this page updates by itself every {REFRESH_SECONDS} seconds.")
+
+
+if any(j["status"] in ACTIVE for j in jobs):
+    watch_jobs()
 
 if len(jobs) == 0:
     st.info("No jobs yet, run one from the Home page")
@@ -191,7 +207,7 @@ with tab1:
     if job["status"] == "failed":
         st.error(job.get("error_message") or "the job failed")
     elif job["status"] != "completed":
-        st.info("The job is not finished yet, click Refresh status")
+        st.info("The job is not finished yet, the page will show the results by itself when it is done")
 
     files = backend.list_outputs(run_id) if job["status"] == "completed" else []
     for key in files:

@@ -1,3 +1,5 @@
+import io
+
 import pandas as pd
 import streamlit as st
 
@@ -11,6 +13,27 @@ WHERE = {"aws": "AWS Glue", "databricks": "Databricks (serverless Spark)"}
 where = WHERE.get(config.MODE, "this computer (local PySpark)")
 st.write(f"Upload a dataset, choose a task and run it on {where}. The charts are in the **Results** page.")
 
+
+
+def file_info(name, data):
+    # basic info about an uploaded file: size, and the first 5 rows read with pandas (only the start of the file)
+    info = {"name": name, "size_mb": round(len(data) / 1024 / 1024, 2), "preview": None}
+    try:
+        lower = name.lower()
+        if lower.endswith(".csv"):
+            info["preview"] = pd.read_csv(io.BytesIO(data), nrows=5)
+        elif lower.endswith(".json"):
+            try:
+                info["preview"] = pd.read_json(io.BytesIO(data), lines=True, nrows=5)
+            except ValueError:
+                info["preview"] = pd.read_json(io.BytesIO(data)).head(5)
+        elif lower.endswith(".parquet"):
+            info["preview"] = pd.read_parquet(io.BytesIO(data)).head(5)
+    except Exception:
+        pass  # no preview, the Profile task still works
+    return info
+
+
 # ---------------- 1. dataset ----------------
 st.header("1. Dataset")
 left, right = st.columns(2)
@@ -23,6 +46,7 @@ with left:
             key = backend.upload_file(uploaded.name, uploaded.getvalue())
             st.session_state["last_upload"] = uploaded.file_id
             st.session_state["dataset"] = key
+            st.session_state["upload_info"] = file_info(key, uploaded.getvalue())
             st.success("Uploaded to " + key)
         except Exception as e:
             st.error(f"Upload failed: {e}")
@@ -53,6 +77,24 @@ with right:
         st.caption(f"{len(columns)} columns: " + ", ".join(columns))
     else:
         st.caption("Could not read the columns (parquet file?), write the names yourself or leave them on auto")
+
+# basic information about the file that was just uploaded (run Profile for the full Spark summary)
+info = st.session_state.get("upload_info")
+if info and info["name"] == dataset:
+    st.subheader("Uploaded file")
+    preview = info["preview"]
+    a, b, c = st.columns(3)
+    a.metric("File size", f"{info['size_mb']} MB")
+    n_cols = len(preview.columns) if preview is not None else (len(columns) or "-")
+    b.metric("Columns", n_cols)
+    c.metric("Format", dataset.rsplit(".", 1)[-1].upper())
+    if preview is not None:
+        st.write("First 5 rows:")
+        st.dataframe(preview, hide_index=True, use_container_width=True)
+        st.write("Column types (guessed from the first rows):")
+        types = pd.DataFrame({"column": preview.columns, "type": [str(t) for t in preview.dtypes]})
+        st.dataframe(types, hide_index=True)
+    st.caption("Run the **Profile** task for row count, missing values, distinct values and min/max/mean computed by Spark.")
 
 # ---------------- 2. run a job ----------------
 st.header("2. Run a job")
@@ -128,11 +170,13 @@ st.caption(f"Only {config.MAX_RUNNING_JOBS} jobs can run at the same time. "
 
 # ---------------- 3. jobs ----------------
 st.header("3. Jobs")
-if st.button("Refresh status"):
-    try:
-        backend.refresh_jobs()
-    except Exception as e:
-        st.error(f"Refresh failed: {e}")
+ACTIVE = ["queued", "running"]
+REFRESH_SECONDS = 10
+
+
+def has_active(jobs):
+    return any(j["status"] in ACTIVE for j in jobs)
+
 
 try:
     jobs = backend.get_jobs()
@@ -140,16 +184,36 @@ except Exception as e:
     st.error(f"Could not load the jobs: {e}")
     st.stop()
 
-if len(jobs) == 0:
-    st.info("No jobs yet")
-else:
+
+# while a job is queued or running, this part asks the cloud for the status every 10 seconds by itself.
+# when every job is finished it reloads the whole page once and then stops checking.
+@st.fragment(run_every=REFRESH_SECONDS if has_active(jobs) else None)
+def jobs_table():
+    jobs = backend.get_jobs()
+    if has_active(jobs):
+        try:
+            backend.refresh_jobs()
+            jobs = backend.get_jobs()
+        except Exception as e:
+            st.error(f"Could not update the status: {e}")
+        if not has_active(jobs):
+            st.rerun()  # all done: reload once so the checking stops
+        st.caption(f"A job is running, this table updates by itself every {REFRESH_SECONDS} seconds.")
+
+    if len(jobs) == 0:
+        st.info("No jobs yet")
+        return
     df = pd.DataFrame(jobs)
     a, b, c, d = st.columns(4)
     a.metric("All jobs", len(df))
-    b.metric("Running", int(df["status"].isin(["queued", "running"]).sum()))
+    b.metric("Running", int(df["status"].isin(ACTIVE).sum()))
     c.metric("Completed", int((df["status"] == "completed").sum()))
     d.metric("Failed", int((df["status"] == "failed").sum()))
 
     df = df.rename(columns={"glue_execution_time": "seconds"})
-    cols = ["run_id", "task", "executors", "status", "seconds", "dataset", "submitted_at", "error_message"]
+    cols = ["run_id", "task", "executors", "status", "submitted_at", "started_on", "completed_on", "seconds",
+            "dataset", "error_message"]
     st.dataframe(df[[c for c in cols if c in df.columns]], hide_index=True, use_container_width=True)
+
+
+jobs_table()
