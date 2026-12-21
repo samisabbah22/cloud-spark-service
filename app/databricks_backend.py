@@ -126,7 +126,7 @@ def to_status(state):
     return "failed"  # failed, canceled, timed out, skipped, internal error
 
 
-def start_job(run_id, dataset, task, executors, params=None):
+def start_job(run_id, dataset, task, executors, params=None, attempt=""):
     if executors not in config.EXECUTORS:
         raise Exception("executors must be 1, 2, 4 or 8")
 
@@ -153,6 +153,7 @@ def start_job(run_id, dataset, task, executors, params=None):
 
     job = {
         "run_id": run_id,
+        "attempt": attempt,  # the pipeline run from the Home page this job belongs to
         "dataset": dataset,
         "task": task,
         "executors": executors,

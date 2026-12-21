@@ -91,7 +91,7 @@ def save_job(job):
     (JOBS / f"{job['run_id']}.json").write_text(json.dumps(job, indent=2))
 
 
-def start_job(run_id, dataset, task, executors, params=None):
+def start_job(run_id, dataset, task, executors, params=None, attempt=""):
     if executors not in config.EXECUTORS:
         raise Exception("executors must be 1, 2, 4 or 8")
 
@@ -124,6 +124,7 @@ def start_job(run_id, dataset, task, executors, params=None):
 
     save_job({
         "run_id": run_id,
+        "attempt": attempt,  # the pipeline run from the Home page this job belongs to
         "dataset": dataset,
         "task": task,
         "executors": executors,

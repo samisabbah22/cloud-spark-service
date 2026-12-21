@@ -1,17 +1,19 @@
 import io
+from datetime import datetime
 
 import pandas as pd
 import streamlit as st
 
 import backend
 import config
+import views
 
 st.set_page_config(page_title="Cloud Spark Service", layout="wide")
 
 st.title("Cloud Spark Service")
 WHERE = {"aws": "AWS Glue", "databricks": "Databricks (serverless Spark)"}
 where = WHERE.get(config.MODE, "this computer (local PySpark)")
-st.write(f"Upload a dataset, choose a task and run it on {where}. The charts are in the **Results** page.")
+st.write(f"Upload a dataset, choose the steps and run them all on {where}. Old runs are in the **Results** page.")
 
 
 
@@ -94,126 +96,180 @@ if info and info["name"] == dataset:
         st.write("Column types (guessed from the first rows):")
         types = pd.DataFrame({"column": preview.columns, "type": [str(t) for t in preview.dtypes]})
         st.dataframe(types, hide_index=True)
-    st.caption("Run the **Profile** task for row count, missing values, distinct values and min/max/mean computed by Spark.")
+    st.caption("The **Profile** step below gives the row count, missing values, distinct values and min/max/mean computed by Spark.")
 
-# ---------------- 2. run a job ----------------
-st.header("2. Run a job")
-TASKS = {
-    "profile": "Profile - info about every column (type, missing, distinct, min/max)",
-    "prepare": "Prepare - clean the data (missing values, duplicates, invalid rows)",
-    "supervised": "Classification - random forest vs logistic regression",
-    "kmeans": "Clustering - KMeans with different k",
-    "fpgrowth": "Frequent itemsets - FPGrowth (market basket)",
-    "aggregation": "Time aggregation - totals by day of week and hour",
-}
-c1, c2 = st.columns([3, 1])
-task = c1.selectbox("Task", list(TASKS.keys()), format_func=lambda t: TASKS[t])
-executors = c2.selectbox("Executors", config.EXECUTORS, index=1)
+# ---------------- 2. choose the steps ----------------
+# the pipeline: profile -> prepare (clean) -> the analytics tasks.
+# every step runs one time for each number of executors, one job after the other,
+# so the times are fair and we can compare 1, 2, 4 and 8 executors.
+st.header("2. Choose the steps")
+pipeline = st.session_state.get("pipeline")
+running = pipeline is not None and not pipeline["done"]
 
 
-def pick_column(label):
+def pick_column(label, key):
     if columns:
-        value = st.selectbox(label, ["auto"] + columns)
+        value = st.selectbox(label, ["auto"] + columns, key=key)
         return "" if value == "auto" else value
-    return st.text_input(label + " (empty = auto)")
+    return st.text_input(label + " (empty = auto)", key=key)
 
 
-def pick_columns(label):
+def pick_columns(label, key):
     if columns:
-        return ",".join(st.multiselect(label + " (empty = all numeric columns)", columns))
-    return st.text_input(label + " (comma separated, empty = all numeric)")
+        return ",".join(st.multiselect(label + " (empty = all numeric columns)", columns, key=key))
+    return st.text_input(label + " (comma separated, empty = all numeric)", key=key)
 
 
-params = {}
-if task == "prepare":
-    ops = st.multiselect("Operations", ["dropna", "dedupe", "filter_invalid"], default=["dropna", "dedupe"])
-    params["--prep_ops"] = ",".join(ops)
-elif task == "supervised":
-    params["--label_col"] = pick_column("Label column")
-    params["--feature_cols"] = pick_columns("Feature columns")
-    a, b = st.columns(2)
-    params["--num_trees"] = a.number_input("Number of trees", 5, 100, 30)
-    params["--max_depth"] = b.number_input("Max depth", 2, 20, 8)
-elif task == "kmeans":
-    params["--feature_cols"] = pick_columns("Feature columns")
-    a, b = st.columns(2)
-    params["--k_values"] = a.text_input("K values", "3,4,5,6")
-    params["--max_iter"] = b.number_input("Max iterations", 5, 50, 20)
-elif task == "fpgrowth":
-    a, b = st.columns(2)
-    with a:
-        params["--invoice_col"] = pick_column("Invoice (basket) column")
-        params["--min_support"] = st.number_input("Min support", 0.001, 1.0, 0.02, step=0.01, format="%.3f")
-    with b:
-        params["--item_col"] = pick_column("Item column")
-        params["--min_confidence"] = st.number_input("Min confidence", 0.01, 1.0, 0.3, step=0.05)
-elif task == "aggregation":
-    a, b = st.columns(2)
-    with a:
-        params["--time_col"] = pick_column("Time column")
-    with b:
-        params["--value_col"] = pick_column("Value column")
+executors = st.multiselect("Executors (every step runs once for each one)", config.EXECUTORS,
+                           default=config.EXECUTORS)
+chosen = {}  # task -> params
 
-if st.button("Run job", type="primary"):
-    if task == "prepare" and params["--prep_ops"] == "":
-        st.warning("choose at least one operation")
+a, b = st.columns(2)
+with a:
+    if st.checkbox("Profile: info about every column", value=True):
+        chosen["profile"] = {}
+with b:
+    if st.checkbox("Prepare: clean the data", value=True):
+        ops = st.multiselect("Cleaning operations", ["dropna", "dedupe", "filter_invalid"], default=["dropna", "dedupe"])
+        chosen["prepare"] = {"--prep_ops": ",".join(ops)}
+        use_clean = st.checkbox("Use the cleaned data for the tasks below", value=True)
     else:
-        run_id = backend.make_run_id(task, executors)
-        try:
-            backend.start_job(run_id, dataset, task, executors, params)
-            st.success("Job started: " + run_id + " (check the status below)")
-        except Exception as e:
-            st.error(f"Could not start the job: {e}")
+        use_clean = False
 
-st.caption(f"Only {config.MAX_RUNNING_JOBS} jobs can run at the same time. "
-           "Run the same task with 1, 2, 4 and 8 executors to compare the time in the Results page.")
+st.write("**Analytics tasks** (tick the ones you want and choose the columns)")
+a, b = st.columns(2)
+with a:
+    with st.container(border=True):
+        if st.checkbox("Classification (random forest vs logistic regression)"):
+            p = {}
+            p["--label_col"] = pick_column("Label column", "sup_label")
+            p["--feature_cols"] = pick_columns("Feature columns", "sup_features")
+            c1, c2 = st.columns(2)
+            p["--num_trees"] = c1.number_input("Number of trees", 5, 100, 30)
+            p["--max_depth"] = c2.number_input("Max depth", 2, 20, 8)
+            chosen["supervised"] = p
+    with st.container(border=True):
+        if st.checkbox("Frequent itemsets (FPGrowth, market basket)"):
+            p = {}
+            c1, c2 = st.columns(2)
+            with c1:
+                p["--invoice_col"] = pick_column("Invoice (basket) column", "fp_invoice")
+                p["--min_support"] = st.number_input("Min support", 0.001, 1.0, 0.02, step=0.01, format="%.3f")
+            with c2:
+                p["--item_col"] = pick_column("Item column", "fp_item")
+                p["--min_confidence"] = st.number_input("Min confidence", 0.01, 1.0, 0.3, step=0.05)
+            chosen["fpgrowth"] = p
+with b:
+    with st.container(border=True):
+        if st.checkbox("Clustering (KMeans)"):
+            p = {}
+            p["--feature_cols"] = pick_columns("Feature columns", "km_features")
+            c1, c2 = st.columns(2)
+            p["--k_values"] = c1.text_input("K values", "3,4,5,6")
+            p["--max_iter"] = c2.number_input("Max iterations", 5, 50, 20)
+            chosen["kmeans"] = p
+    with st.container(border=True):
+        if st.checkbox("Time aggregation (totals by day and hour)"):
+            p = {}
+            c1, c2 = st.columns(2)
+            with c1:
+                p["--time_col"] = pick_column("Time column", "agg_time")
+            with c2:
+                p["--value_col"] = pick_column("Value column", "agg_value")
+            chosen["aggregation"] = p
 
-# ---------------- 3. jobs ----------------
-st.header("3. Jobs")
-ACTIVE = ["queued", "running"]
+total = len(chosen) * len(executors)
+st.caption(f"{total} jobs, one after the other. Keep this page open: the next job starts when the one before it finishes.")
+
+
+def start_step(pipeline, step):
+    # analytics tasks read the cleaned data if a prepare job finished, otherwise the original file
+    dataset = pipeline["dataset"]
+    if step["task"] not in ["profile", "prepare"] and pipeline["use_clean"]:
+        cleaned = [s for s in pipeline["steps"] if s["task"] == "prepare" and s["status"] == "completed"]
+        if cleaned:
+            dataset = f"{config.OUTPUT_FOLDER}{cleaned[0]['run_id']}/prepared/"
+    step["run_id"] = backend.make_run_id(step["task"], step["executors"])
+    try:
+        backend.start_job(step["run_id"], dataset, step["task"], step["executors"], step["params"], pipeline["attempt"])
+        step["status"] = "submitting"
+    except Exception as e:
+        step["status"] = "failed"
+        step["job"] = {"run_id": step["run_id"], "task": step["task"], "status": "failed",
+                       "error_message": f"Could not start the job: {e}"}
+
+
+if st.button("Run all steps", type="primary", disabled=running):
+    if len(chosen) == 0 or len(executors) == 0:
+        st.warning("choose at least one step and one number of executors")
+    elif "prepare" in chosen and chosen["prepare"]["--prep_ops"] == "":
+        st.warning("choose at least one cleaning operation")
+    else:
+        steps = []
+        for task in views.ORDER:
+            if task in chosen:
+                for n in sorted(executors):
+                    steps.append({"task": task, "executors": n, "params": chosen[task], "status": "waiting"})
+        pipeline = {
+            "attempt": datetime.now().strftime("%Y%m%d-%H%M%S"),
+            "dataset": dataset,
+            "use_clean": use_clean,
+            "steps": steps,
+            "done": False,
+        }
+        st.session_state["pipeline"] = pipeline
+        start_step(pipeline, steps[0])
+        st.rerun()
+
+# ---------------- 3. this run ----------------
+if pipeline is None:
+    st.stop()
+if pipeline["dataset"] != dataset and pipeline["done"]:
+    st.info("Your last run was on another dataset, see it in the Results page")
+    st.stop()
+
+st.header("3. Results of this run")
+st.caption(f"Dataset: {pipeline['dataset']} | run {pipeline['attempt']}")
 REFRESH_SECONDS = 10
 
 
-def has_active(jobs):
-    return any(j["status"] in ACTIVE for j in jobs)
-
-
-try:
-    jobs = backend.get_jobs()
-except Exception as e:
-    st.error(f"Could not load the jobs: {e}")
-    st.stop()
-
-
-# while a job is queued or running, this part asks the cloud for the status every 10 seconds by itself.
-# when every job is finished it reloads the whole page once and then stops checking.
-@st.fragment(run_every=REFRESH_SECONDS if has_active(jobs) else None)
-def jobs_table():
-    jobs = backend.get_jobs()
-    if has_active(jobs):
+# while the run is not done, this part checks the jobs every 10 seconds by itself,
+# starts the next job when one finishes, and reloads the page so the new results show up
+@st.fragment(run_every=REFRESH_SECONDS if running else None)
+def follow_run():
+    steps = pipeline["steps"]
+    if not pipeline["done"]:
         try:
             backend.refresh_jobs()
-            jobs = backend.get_jobs()
+            jobs = {j["run_id"]: j for j in backend.get_jobs()}
         except Exception as e:
             st.error(f"Could not update the status: {e}")
-        if not has_active(jobs):
-            st.rerun()  # all done: reload once so the checking stops
-        st.caption(f"A job is running, this table updates by itself every {REFRESH_SECONDS} seconds.")
+            return
+        changed = False
+        for s in steps:
+            job = jobs.get(s.get("run_id"))
+            if job and (s.get("job") is None or job["status"] != s["status"]):
+                s["job"] = job
+                s["status"] = job["status"]
+                changed = True
+        if not any(s["status"] in ["submitting", "queued", "running"] for s in steps):
+            waiting = [s for s in steps if s["status"] == "waiting"]
+            if waiting:
+                start_step(pipeline, waiting[0])
+            else:
+                pipeline["done"] = True
+            changed = True
+        if changed:
+            st.rerun()
 
-    if len(jobs) == 0:
-        st.info("No jobs yet")
-        return
-    df = pd.DataFrame(jobs)
-    a, b, c, d = st.columns(4)
-    a.metric("All jobs", len(df))
-    b.metric("Running", int(df["status"].isin(ACTIVE).sum()))
-    c.metric("Completed", int((df["status"] == "completed").sum()))
-    d.metric("Failed", int((df["status"] == "failed").sum()))
-
-    df = df.rename(columns={"glue_execution_time": "seconds"})
-    cols = ["run_id", "task", "executors", "status", "submitted_at", "started_on", "completed_on", "seconds",
-            "dataset", "error_message"]
-    st.dataframe(df[[c for c in cols if c in df.columns]], hide_index=True, use_container_width=True)
+    finished = len([s for s in steps if s["status"] in ["completed", "failed"]])
+    now = [s for s in steps if s["status"] in ["submitting", "queued", "running"]]
+    if now:
+        text = f"{finished} of {len(steps)} jobs done. Now running: {now[0]['task']} with {now[0]['executors']} executors"
+    else:
+        text = f"{finished} of {len(steps)} jobs done"
+    st.progress(finished / len(steps), text=text)
 
 
-jobs_table()
+follow_run()
+views.show_attempt(pipeline["steps"], "now")
