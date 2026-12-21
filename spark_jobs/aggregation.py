@@ -15,7 +15,7 @@ def run_aggregation(df, output_path, args):
                 time_col = name
                 break
     if not time_col:
-        raise ValueError("could not find a time column, choose it in the Analytics page")
+        raise ValueError("could not find a time column, choose it in the Home page")
 
     value_col = args.get("value_col")
     if not value_col:

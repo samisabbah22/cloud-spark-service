@@ -1,5 +1,5 @@
 # copy to /etc/systemd/system/streamlit.service on the server
-# the password goes in /etc/cloud-spark-service.env like this: CSS_APP_PASSWORD=...
+# other settings (CSS_BUCKET, ...) can go in /etc/cloud-spark-service.env
 
 [Unit]
 Description=Cloud Spark Service streamlit app
