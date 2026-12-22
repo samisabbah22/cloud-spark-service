@@ -49,3 +49,7 @@ STORAGE = setting("CSS_STORAGE", "volume").lower()
 # keys of the IAM user cloud-spark-app (only S3 access to our bucket); empty = the normal aws login on this pc
 AWS_ACCESS_KEY_ID = setting("CSS_AWS_ACCESS_KEY_ID", "")
 AWS_SECRET_ACCESS_KEY = setting("CSS_AWS_SECRET_ACCESS_KEY", "")
+# CSS_S3_DIRECT=yes: the job on Databricks reads the input from S3 and writes the results to S3 by itself
+# (the AWS keys are kept in a Databricks secret scope, see infra/databricks_setup.py --s3direct)
+S3_DIRECT = setting("CSS_S3_DIRECT", "no").lower() in ["yes", "true", "1"]
+DBX_SECRET_SCOPE = setting("CSS_DBX_SECRET_SCOPE", "cloud-spark")

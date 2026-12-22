@@ -2,11 +2,16 @@
 #   Glue job run   -> one-time job run (python script task) on serverless compute
 #   files and jobs -> CSS_STORAGE=s3: our S3 bucket (raw/, outputs/<run_id>/, jobs/<run_id>.json)
 #                     CSS_STORAGE=volume: the Unity Catalog volume /Volumes/<catalog>/<schema>/<volume>
-# free edition can't read S3 by itself, so in s3 mode the volume is only a copy for spark:
-#   before a job the input is copied S3 -> volume, after it the results are copied volume -> S3
+# in s3 mode the volume is only a copy for spark:
+#   CSS_S3_DIRECT=yes: the job on Databricks copies the input S3 -> volume and the results volume -> S3
+#                      itself (cloud to cloud, see databricks_entry.py)
+#   otherwise:         this app copies them through this computer before and after the job
 import io
 import json
 import os
+import sys
+import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -35,7 +40,9 @@ if USE_S3:
         endpoint_url=f"https://s3.{config.REGION}.amazonaws.com",  # links must use the bucket's region
         aws_access_key_id=config.AWS_ACCESS_KEY_ID or None,
         aws_secret_access_key=config.AWS_SECRET_ACCESS_KEY or None,
-        config=Config(signature_version="s3v4"),
+        # without timeouts a stuck download waits forever
+        config=Config(signature_version="s3v4", connect_timeout=20, read_timeout=120,
+                      retries={"max_attempts": 5, "mode": "standard"}),
     )
 
 
@@ -110,8 +117,14 @@ def volume_size(key):
         return -1
 
 
+def say(text):
+    print(text, flush=True)
+    sys.stdout.flush()
+
+
 def copy_to_volume(key):
-    # S3 -> volume, a file or a folder (prepared/ parquet). skipped if the same file is already there
+    # S3 -> this computer -> volume (only when CSS_S3_DIRECT is off), a file or a folder (prepared/ parquet).
+    # skipped if the same file is already in the volume (for example uploaded in the Databricks page)
     if key.endswith("/"):
         for page in s3.get_paginator("list_objects_v2").paginate(Bucket=config.BUCKET, Prefix=key):
             for obj in page.get("Contents", []):
@@ -121,8 +134,30 @@ def copy_to_volume(key):
     size = s3.head_object(Bucket=config.BUCKET, Key=key)["ContentLength"]
     if volume_size(key) == size:
         return
-    body = s3.get_object(Bucket=config.BUCKET, Key=key)["Body"]
-    w.files.upload(path_of(key), body, overwrite=True)
+    mb = size / 1024 / 1024
+    start = time.time()
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(key)[1])
+    tmp.close()
+    try:
+        done = {"bytes": 0, "next": 0}
+
+        def progress(n):
+            done["bytes"] += n
+            pct = done["bytes"] * 100 // max(size, 1)
+            if pct >= done["next"]:
+                say(f"    downloading {key} from S3: {pct}% of {mb:.0f} MB ({time.time() - start:.0f}s)")
+                done["next"] = pct + 10
+
+        say(f"    copying {key} ({mb:.0f} MB) S3 -> this computer -> Databricks volume (one time only)")
+        s3.download_file(config.BUCKET, key, tmp.name, Callback=progress)
+        say(f"    uploading {key} to the Databricks volume...")
+        t = time.time()
+        w.files.upload_from(path_of(key), tmp.name, overwrite=True)
+        say(f"    done in {time.time() - start:.0f}s (upload {time.time() - t:.0f}s)")
+    except Exception as e:
+        raise Exception(f"copying {key} to the Databricks volume failed after {time.time() - start:.0f}s: {e}")
+    finally:
+        os.remove(tmp.name)
 
 
 def copy_to_s3(folder):
@@ -254,6 +289,10 @@ def start_job(run_id, dataset, task, executors, params=None, attempt=""):
             if v is not None and v != "":
                 args[k] = str(v)
     arg_list = ["--code_dir", config.DBX_CODE_DIR]
+    if USE_S3 and config.S3_DIRECT:
+        # the job copies the files itself; only names here, the AWS keys are in the Databricks secret scope
+        arg_list += ["--s3_bucket", config.BUCKET, "--s3_region", config.REGION, "--s3_scope", config.DBX_SECRET_SCOPE,
+                     "--s3_input", dataset, "--s3_output", f"{config.OUTPUT_FOLDER}{run_id}/"]
     for k, v in args.items():
         arg_list += [k, v]
 
@@ -268,12 +307,13 @@ def start_job(run_id, dataset, task, executors, params=None, attempt=""):
         "submitted_at": datetime.utcnow().isoformat(),
         "output_path": output_path,
         "arguments": json.dumps(args),
+        "s3_direct": USE_S3 and config.S3_DIRECT,  # the job itself writes the results to S3
         "error_message": "",
     }
     save_job(job)
 
     try:
-        if USE_S3:
+        if USE_S3 and not config.S3_DIRECT:
             copy_to_volume(dataset)  # spark on databricks can only read the volume
         waiter = w.jobs.submit(
             run_name="job-" + run_id,
@@ -288,7 +328,8 @@ def start_job(run_id, dataset, task, executors, params=None, attempt=""):
             )],
             environments=[jobs.JobEnvironment(
                 environment_key="default",
-                spec=compute.Environment(environment_version=config.DBX_ENV_VERSION),
+                spec=compute.Environment(environment_version=config.DBX_ENV_VERSION,
+                                         dependencies=["boto3"] if USE_S3 and config.S3_DIRECT else None),
             )],
         )
         db_run_id = str(waiter.response.run_id)
@@ -332,7 +373,8 @@ def update_job(job):
             pass
         job["error_message"] = message
     if status == "completed" and USE_S3 and not job.get("copied_to_s3"):
-        copy_to_s3(f"{config.OUTPUT_FOLDER}{job['run_id']}/")
+        if not job.get("s3_direct"):
+            copy_to_s3(f"{config.OUTPUT_FOLDER}{job['run_id']}/")  # the job didn't copy them itself
         job["copied_to_s3"] = True
         job["output_path"] = f"s3://{config.BUCKET}/{config.OUTPUT_FOLDER}{job['run_id']}/"
     save_job(job)
