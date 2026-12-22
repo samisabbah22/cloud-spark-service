@@ -53,8 +53,15 @@ def run_prepare(df, output_path, args):
     ops = to_list(args.get("prep_ops")) or ["dropna", "dedupe"]
     rows_before = df.count()
 
+    dropped_columns = []
     for op in ops:
         if op == "dropna":
+            # a column that is empty in every row (like an empty column at the end of a csv) would make
+            # dropna remove all the rows, so we remove these columns first
+            counts = df.select([F.count(F.col(c)).alias(c) for c in df.columns]).collect()[0]
+            dropped_columns = [c for c in df.columns if counts[c] == 0]
+            if dropped_columns:
+                df = df.drop(*dropped_columns)
             df = df.dropna()
         elif op == "dedupe":
             df = df.dropDuplicates()
@@ -78,6 +85,7 @@ def run_prepare(df, output_path, args):
         "rows_before": rows_before,
         "rows_after": rows_after,
         "removed": rows_before - rows_after,
+        "dropped_columns": dropped_columns,
         "prepared_path": prepared_path,
         "seconds": round(time.time() - start, 3),
     }

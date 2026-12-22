@@ -73,6 +73,10 @@ def show_prepare(data, key):
     removed_pct = round(data["removed"] * 100 / data["rows_before"], 2) if data["rows_before"] else 0
     c.metric("Removed", f"{data['removed']:,}", f"-{removed_pct}%", delta_color="inverse")
     st.write("Operations:", ", ".join(data["ops"]))
+    if data.get("dropped_columns"):
+        st.write("Empty columns removed:", ", ".join(data["dropped_columns"]))
+    if data["rows_after"] == 0:
+        st.error("The cleaning removed all the rows, the next tasks will fail. Try other cleaning operations.")
     rows = pd.DataFrame({"": ["before", "after"], "rows": [data["rows_before"], data["rows_after"]]})
     chart(px.bar(rows, x="", y="rows", title="Rows before and after cleaning"), key + "rows")
 
@@ -105,6 +109,8 @@ def show_kmeans(data, key):
     b.metric("Best silhouette", data["best_silhouette"])
     c.metric("Rows used", f"{data['rows_used']:,}")
     st.write("Features (scaled):", ", ".join(data["features"]))
+    if data.get("skipped_columns"):
+        st.warning("These columns are text, so KMeans did not use them: " + ", ".join(data["skipped_columns"]))
 
     left, right = st.columns(2)
     scores = pd.DataFrame(list(data["scores_by_k"].items()), columns=["k", "silhouette"])
