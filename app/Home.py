@@ -120,68 +120,6 @@ def pick_columns(label, key):
     return st.text_input(label + " (comma separated, empty = all numeric)", key=key)
 
 
-executors = st.multiselect("Executors (every step runs once for each one)", config.EXECUTORS,
-                           default=config.EXECUTORS)
-chosen = {}  # task -> params
-
-a, b = st.columns(2)
-with a:
-    if st.checkbox("Profile: info about every column", value=True):
-        chosen["profile"] = {}
-with b:
-    if st.checkbox("Prepare: clean the data", value=True):
-        ops = st.multiselect("Cleaning operations", ["dropna", "dedupe", "filter_invalid"], default=["dropna", "dedupe"])
-        chosen["prepare"] = {"--prep_ops": ",".join(ops)}
-        use_clean = st.checkbox("Use the cleaned data for the tasks below", value=True)
-    else:
-        use_clean = False
-
-st.write("**Analytics tasks** (tick the ones you want and choose the columns)")
-a, b = st.columns(2)
-with a:
-    with st.container(border=True):
-        if st.checkbox("Classification (random forest vs logistic regression)"):
-            p = {}
-            p["--label_col"] = pick_column("Label column", "sup_label")
-            p["--feature_cols"] = pick_columns("Feature columns", "sup_features")
-            c1, c2 = st.columns(2)
-            p["--num_trees"] = c1.number_input("Number of trees", 5, 100, 30)
-            p["--max_depth"] = c2.number_input("Max depth", 2, 20, 8)
-            chosen["supervised"] = p
-    with st.container(border=True):
-        if st.checkbox("Frequent itemsets (FPGrowth, market basket)"):
-            p = {}
-            c1, c2 = st.columns(2)
-            with c1:
-                p["--invoice_col"] = pick_column("Invoice (basket) column", "fp_invoice")
-                p["--min_support"] = st.number_input("Min support", 0.001, 1.0, 0.02, step=0.01, format="%.3f")
-            with c2:
-                p["--item_col"] = pick_column("Item column", "fp_item")
-                p["--min_confidence"] = st.number_input("Min confidence", 0.01, 1.0, 0.3, step=0.05)
-            chosen["fpgrowth"] = p
-with b:
-    with st.container(border=True):
-        if st.checkbox("Clustering (KMeans)"):
-            p = {}
-            p["--feature_cols"] = pick_columns("Feature columns", "km_features")
-            c1, c2 = st.columns(2)
-            p["--k_values"] = c1.text_input("K values", "3,4,5,6")
-            p["--max_iter"] = c2.number_input("Max iterations", 5, 50, 20)
-            chosen["kmeans"] = p
-    with st.container(border=True):
-        if st.checkbox("Time aggregation (totals by day and hour)"):
-            p = {}
-            c1, c2 = st.columns(2)
-            with c1:
-                p["--time_col"] = pick_column("Time column", "agg_time")
-            with c2:
-                p["--value_col"] = pick_column("Value column", "agg_value")
-            chosen["aggregation"] = p
-
-total = len(chosen) * len(executors)
-st.caption(f"{total} jobs, one after the other. Keep this page open: the next job starts when the one before it finishes.")
-
-
 def start_step(pipeline, step):
     # analytics tasks read the cleaned data if a prepare job finished, otherwise the original file
     dataset = pipeline["dataset"]
@@ -199,27 +137,96 @@ def start_step(pipeline, step):
                        "error_message": f"Could not start the job: {e}"}
 
 
-if st.button("Run all steps", type="primary", disabled=running):
-    if len(chosen) == 0 or len(executors) == 0:
-        st.warning("choose at least one step and one number of executors")
-    elif "prepare" in chosen and chosen["prepare"]["--prep_ops"] == "":
-        st.warning("choose at least one cleaning operation")
-    else:
-        steps = []
-        for task in views.ORDER:
-            if task in chosen:
-                for n in sorted(executors):
-                    steps.append({"task": task, "executors": n, "params": chosen[task], "status": "waiting"})
-        pipeline = {
-            "attempt": datetime.now().strftime("%Y%m%d-%H%M%S"),
-            "dataset": dataset,
-            "use_clean": use_clean,
-            "steps": steps,
-            "done": False,
-        }
-        st.session_state["pipeline"] = pipeline
-        start_step(pipeline, steps[0])
-        st.rerun()
+# the settings are a fragment: ticking a box or choosing a column only reloads this part,
+# not the whole page. the whole page reloads only when you click "Run all steps".
+@st.fragment
+def choose_steps():
+    executors = st.multiselect("Executors (every step runs once for each one)", config.EXECUTORS,
+                               default=config.EXECUTORS)
+    chosen = {}  # task -> params
+
+    a, b = st.columns(2)
+    with a:
+        if st.checkbox("Profile: info about every column", value=True):
+            chosen["profile"] = {}
+    with b:
+        if st.checkbox("Prepare: clean the data", value=True):
+            ops = st.multiselect("Cleaning operations", ["dropna", "dedupe", "filter_invalid"], default=["dropna", "dedupe"])
+            chosen["prepare"] = {"--prep_ops": ",".join(ops)}
+            use_clean = st.checkbox("Use the cleaned data for the tasks below", value=True)
+        else:
+            use_clean = False
+
+    st.write("**Analytics tasks** (tick the ones you want and choose the columns)")
+    a, b = st.columns(2)
+    with a:
+        with st.container(border=True):
+            if st.checkbox("Classification (random forest vs logistic regression)"):
+                p = {}
+                p["--label_col"] = pick_column("Label column", "sup_label")
+                p["--feature_cols"] = pick_columns("Feature columns", "sup_features")
+                c1, c2 = st.columns(2)
+                p["--num_trees"] = c1.number_input("Number of trees", 5, 100, 30)
+                p["--max_depth"] = c2.number_input("Max depth", 2, 20, 8)
+                chosen["supervised"] = p
+        with st.container(border=True):
+            if st.checkbox("Frequent itemsets (FPGrowth, market basket)"):
+                p = {}
+                c1, c2 = st.columns(2)
+                with c1:
+                    p["--invoice_col"] = pick_column("Invoice (basket) column", "fp_invoice")
+                    p["--min_support"] = st.number_input("Min support", 0.001, 1.0, 0.02, step=0.01, format="%.3f")
+                with c2:
+                    p["--item_col"] = pick_column("Item column", "fp_item")
+                    p["--min_confidence"] = st.number_input("Min confidence", 0.01, 1.0, 0.3, step=0.05)
+                chosen["fpgrowth"] = p
+    with b:
+        with st.container(border=True):
+            if st.checkbox("Clustering (KMeans)"):
+                p = {}
+                p["--feature_cols"] = pick_columns("Feature columns", "km_features")
+                c1, c2 = st.columns(2)
+                p["--k_values"] = c1.text_input("K values", "3,4,5,6")
+                p["--max_iter"] = c2.number_input("Max iterations", 5, 50, 20)
+                chosen["kmeans"] = p
+        with st.container(border=True):
+            if st.checkbox("Time aggregation (totals by day and hour)"):
+                p = {}
+                c1, c2 = st.columns(2)
+                with c1:
+                    p["--time_col"] = pick_column("Time column", "agg_time")
+                with c2:
+                    p["--value_col"] = pick_column("Value column", "agg_value")
+                chosen["aggregation"] = p
+
+    total = len(chosen) * len(executors)
+    st.caption(f"{total} jobs, one after the other. Keep this page open: the next job starts when the one before it finishes.")
+
+
+    if st.button("Run all steps", type="primary", disabled=running):
+        if len(chosen) == 0 or len(executors) == 0:
+            st.warning("choose at least one step and one number of executors")
+        elif "prepare" in chosen and chosen["prepare"]["--prep_ops"] == "":
+            st.warning("choose at least one cleaning operation")
+        else:
+            steps = []
+            for task in views.ORDER:
+                if task in chosen:
+                    for n in sorted(executors):
+                        steps.append({"task": task, "executors": n, "params": chosen[task], "status": "waiting"})
+            pipeline = {
+                "attempt": datetime.now().strftime("%Y%m%d-%H%M%S"),
+                "dataset": dataset,
+                "use_clean": use_clean,
+                "steps": steps,
+                "done": False,
+            }
+            st.session_state["pipeline"] = pipeline
+            start_step(pipeline, steps[0])
+            st.rerun()
+
+
+choose_steps()
 
 # ---------------- 3. this run ----------------
 if pipeline is None:
